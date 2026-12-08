@@ -80,14 +80,12 @@
 (deftest tools-call-result-golden
   (is (= {:jsonrpc "2.0"
           :id      3
-          :result  {:content [{:type "text" :text "hi"}]
-                    :isError false}}
+          :result  {:content [{:type "text" :text "hi"}]}}
          (answer golden-server {:id 3 :method "tools/call"
                                 :params {:name "echo" :arguments {:msg "hi"}}})))
   (is (= {:jsonrpc "2.0"
           :id      4
-          :result  {:content [{:type "text" :text "3"}]
-                    :isError false}}
+          :result  {:content [{:type "text" :text "3"}]}}
          (answer golden-server {:id 4 :method "tools/call"
                                 :params {:name "add" :arguments {:a 2}}}))))
 
@@ -127,7 +125,7 @@
                  (call-tool [_ _ _] (throw (ex-info "no code here" {}))))]
       (is (= {:jsonrpc "2.0"
               :id      10
-              :error   {:code nil :message "no code here"}}
+              :error   {:code -32603 :message "no code here"}}
              (server/handle-tool-call-request bare {:id 10 :params {:name "x" :arguments {}}}))))))
 
 (deftest jsonrpc-errors-golden

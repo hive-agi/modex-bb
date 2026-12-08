@@ -1,0 +1,63 @@
+(ns modex-bb.mcp.server-propolis-test
+  "Version negotiation, and the answers checked against the propolis MCP
+   schemas of the agreed revision. Runs under Babashka and the JVM."
+  (:require [cheshire.core :as json]
+            [clojure.test :refer [deftest is testing]]
+            [malli.core :as m]
+            [modex-bb.mcp.server :as server]
+            [modex-bb.mcp.server-golden-test :refer [golden-tools]]
+            [propolis.core.jsonrpc :as jsonrpc]
+            [propolis.mcp.schema :as schema]))
+
+(def multi-server
+  (server/->server {:name              "multi"
+                    :version           "0"
+                    :protocol-versions ["2025-06-18" "2024-11-05"]
+                    :tools             golden-tools}))
+
+(defn- answer
+  "The answer as a client decodes it from the wire."
+  [server request]
+  (some-> (server/handle-message server (merge {:jsonrpc "2.0"} request) (fn [_]))
+          json/generate-string
+          (json/parse-string true)))
+
+(defn- initialize [server requested]
+  (answer server {:id 1 :method "initialize" :params {:protocolVersion requested}}))
+
+(deftest negotiation
+  (testing "a revision the server speaks is answered as asked"
+    (is (= "2024-11-05" (get-in (initialize multi-server "2024-11-05") [:result :protocolVersion])))
+    (is (= "2025-06-18" (get-in (initialize multi-server "2025-06-18") [:result :protocolVersion]))))
+  (testing "an unknown revision gets the server's preferred one"
+    (is (= "2025-06-18" (get-in (initialize multi-server "1999-01-01") [:result :protocolVersion]))))
+  (testing "no requested revision gets the server's preferred one"
+    (is (= "2025-06-18" (get-in (answer multi-server {:id 1 :method "initialize"}) [:result :protocolVersion]))))
+  (testing "protocol-version stays the first supported revision"
+    (is (= ["2025-06-18" "2024-11-05"] (server/supported-versions multi-server)))))
+
+(defn- valid? [contract revision value]
+  (m/validate (schema/schema-for contract revision) value))
+
+(deftest answers-match-propolis-schemas
+  (doseq [revision ["2024-11-05" "2025-06-18"]]
+    (testing revision
+      (let [init (initialize multi-server revision)]
+        (is (= :success (jsonrpc/classify init)))
+        (is (valid? :initialize-result revision (:result init))))
+      (let [listed (answer multi-server {:id 2 :method "tools/list"})]
+        (is (= :success (jsonrpc/classify listed)))
+        (is (= 3 (count (get-in listed [:result :tools]))))
+        (is (every? #(valid? :tool revision %) (get-in listed [:result :tools]))))
+      (doseq [[args error?] [[{:name "echo" :arguments {:msg "hi"}} false]
+                             [{:name "boom" :arguments {}} true]]]
+        (let [called (answer multi-server {:id 3 :method "tools/call" :params args})]
+          (is (= :success (jsonrpc/classify called)))
+          (is (valid? :call-tool-result revision (:result called)))
+          (is (= error? (true? (get-in called [:result :isError])))))))))
+
+(deftest errors-are-jsonrpc-error-responses
+  (doseq [request [{:id 4 :method "no/such"}
+                   {:id 5 :method "tools/call" :params {:name "nope" :arguments {}}}
+                   {:id 6 :method "tools/call" :params {:name "echo" :arguments {}}}]]
+    (is (= :error (jsonrpc/classify (answer multi-server request))))))

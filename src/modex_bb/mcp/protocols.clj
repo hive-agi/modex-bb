@@ -4,6 +4,9 @@
 
 (defprotocol APrompt)
 
+(defprotocol ANegotiate
+  (supported-protocol-versions [this] "Revisions the server speaks, newest first."))
+
 ;; Main MCP Server protocol
 (defprotocol AServer
   (protocol-version [this])

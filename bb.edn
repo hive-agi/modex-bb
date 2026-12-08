@@ -1,10 +1,13 @@
 {:paths ["src"]
- :deps {cheshire/cheshire {:mvn/version "6.2.0"}}
+ :deps {cheshire/cheshire {:mvn/version "6.2.0"}
+        io.github.hive-agi/propolis {:mvn/version "0.1.3"}}
  :tasks
- {test:bb {:doc "Run the wire golden tests under Babashka"
+ {test:bb {:doc "Run the wire tests under Babashka"
            :extra-paths ["test"]
            :requires ([clojure.test :as t]
-                      [modex-bb.mcp.server-golden-test])
-           :task (let [{:keys [fail error]} (t/run-tests 'modex-bb.mcp.server-golden-test)]
+                      [modex-bb.mcp.server-golden-test]
+                      [modex-bb.mcp.server-propolis-test])
+           :task (let [{:keys [fail error]} (t/run-tests 'modex-bb.mcp.server-golden-test
+                                                         'modex-bb.mcp.server-propolis-test)]
                    (when (pos? (+ fail error))
                      (System/exit 1)))}}}
