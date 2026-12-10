@@ -1,21 +1,15 @@
 (ns modex-bb.mcp.json-rpc
-  (:require [modex-bb.mcp.schema :as schema :refer [json-rpc-version]]))
+  "JSON-RPC 2.0 envelopes, built by propolis.core.jsonrpc."
+  (:require [propolis.core.jsonrpc :as jsonrpc]))
 
 (defn result [id result]
-  {:jsonrpc json-rpc-version
-   :id      id
-   :result  result})
+  (jsonrpc/result id result))
 
 (defn error [id error]
-  {:jsonrpc json-rpc-version
-   :id      id
-   :error   error})
+  (jsonrpc/error-response id error))
 
 (defn method
   ([id method]
-   {:jsonrpc json-rpc-version
-    :id      id
-    :method  method})
+   (jsonrpc/request id method))
   ([method]
-   {:jsonrpc json-rpc-version
-    :method  method}))
+   (jsonrpc/notification method)))
