@@ -4,6 +4,11 @@
 
 (defprotocol APrompt)
 
+(defprotocol ANegotiate
+  (supported-protocol-versions [this] "Revisions the server speaks, newest first.")
+  (agreed-protocol-version [this] "The revision agreed by the last initialize, or nil before one.")
+  (agree-protocol-version! [this revision] "Keep `revision` as the agreed one; returns it."))
+
 ;; Main MCP Server protocol
 (defprotocol AServer
   (protocol-version [this])

@@ -1,79 +1,145 @@
 (ns modex-bb.mcp.server
   "Handles JSON RPC interface and dispatches to an MCP server.
-   Babashka-compatible version using cheshire for JSON."
+   Babashka-compatible version using cheshire for JSON. Envelopes, error
+   codes, version agreement and results come from propolis."
   (:require [modex-bb.mcp.log :as log]
             [cheshire.core :as json]
-            [modex-bb.mcp.protocols :as mcp :refer [AServer]]
+            [modex-bb.mcp.protocols :as mcp :refer [AServer ANegotiate]]
             [modex-bb.mcp.schema :as schema]
             [modex-bb.mcp.json-rpc :as json-rpc]
-            [modex-bb.mcp.tools :as tools]))
+            [modex-bb.mcp.tools :as tools]
+            [propolis.core.errors :as errors]
+            [propolis.mcp.results :as results]
+            [propolis.mcp.revisions :as revisions]))
+
+(defn- text-content [results]
+  (vec (for [result results]
+         {:type "text"
+          :text (str result)})))
 
 (defn format-tool-results
-  "Format a tool result into the expected JSON-RPC text response format."
-  [results]
-  (let [content-type "text"]
-    {:content (vec (for [result results]
-                     {:type content-type
-                      :text (str result)}))
-     :isError false}))
+  "Format a tool result into an MCP CallToolResult with text content."
+  ([results] (format-tool-results schema/latest-protocol-version results))
+  ([revision results]
+   (results/call-tool-result revision (text-content results))))
 
 (defn format-tool-errors
-  [errors]
-  (-> (format-tool-results errors)
-      (assoc :isError true)))
+  "Format tool errors into an MCP CallToolResult with isError true."
+  ([errors] (format-tool-errors schema/latest-protocol-version errors))
+  ([revision errors]
+   (results/call-tool-result revision (text-content errors) {:error? true})))
+
+(defn supported-versions
+  "Revisions `server` speaks, newest first."
+  [server]
+  (if (satisfies? ANegotiate server)
+    (mcp/supported-protocol-versions server)
+    [(mcp/protocol-version server)]))
+
+(defn negotiate-version
+  "The revision answered to an initialize asking for `requested`: the
+   requested one when the server speaks it, otherwise the server's own."
+  [server requested]
+  (let [agreed (revisions/negotiate (supported-versions server) :initialize requested)]
+    (if (errors/error? agreed)
+      (mcp/protocol-version server)
+      agreed)))
+
+(defn agreed-version
+  "The revision `server` agreed at its last initialize; its own
+   protocol-version before an initialize, or for a server that does not
+   negotiate."
+  [server]
+  (or (when (satisfies? ANegotiate server)
+        (mcp/agreed-protocol-version server))
+      (mcp/protocol-version server)))
+
+(defn- agree!
+  "Keep `revision` as the agreed one when `server` negotiates; returns it."
+  [server revision]
+  (when (satisfies? ANegotiate server)
+    (mcp/agree-protocol-version! server revision))
+  revision)
+
+(defn- check-revisions!
+  "Throws unless every revision is one propolis agrees by the initialize
+   handshake (a :legacy revision). An unknown revision, or the modern
+   2026-07-28 (no initialize), would answer initialize with result null."
+  [revisions]
+  (when-let [refused (seq (remove #(= :legacy (revisions/era %)) revisions))]
+    (throw (ex-info (str "Unsupported MCP protocol revision " (pr-str (vec refused))
+                         ": a modex-bb server speaks only revisions agreed by initialize "
+                         (pr-str (filterv #(= :legacy (revisions/era %)) revisions/ordered)))
+                    {:cause     :modex-bb/unsupported-protocol-version
+                     :refused   (vec refused)
+                     :supported (filterv #(= :legacy (revisions/era %)) revisions/ordered)})))
+  revisions)
 
 (defn ->server
   "Returns a reified instance of AServer (an MCP Server),
-  given tools, resources and prompts. Only tools are supported at this time."
-  [{:keys [protocol-version
+  given tools, resources and prompts. Only tools are supported at this time.
+  :protocol-versions lists the revisions it speaks, newest first; the first
+  is its protocol-version. Every revision must be one agreed by initialize.
+  The server keeps the revision its last initialize agreed."
+  [{:keys [protocol-version protocol-versions
            name version initialize
            tools resources prompts
            on-receive
            on-send
            enqueue-notification]
-    :or   {protocol-version schema/latest-protocol-version
-           initialize       (fn [_init-params])}}]
-  (reify AServer
-    (protocol-version [_this] protocol-version)
+    :or   {initialize (fn [_init-params])}}]
+  (let [protocol-versions (vec (or (seq protocol-versions)
+                                   [(or protocol-version schema/latest-protocol-version)]))
+        protocol-version  (or protocol-version (first protocol-versions))
+        agreed            (atom nil)]
+    (check-revisions! (distinct (cons protocol-version protocol-versions)))
+    (reify
+      ANegotiate
+      (supported-protocol-versions [_this] protocol-versions)
+      (agreed-protocol-version [_this] @agreed)
+      (agree-protocol-version! [_this revision] (reset! agreed revision))
 
-    (server-name [_this] name)
-    (version [_this] version)
+      AServer
+      (protocol-version [_this] protocol-version)
 
-    (capabilities [_this]
-      {:tools     {:listChanged (boolean (seq tools))}
-       :resources {:listChanged (boolean (seq resources))}
-       :prompts   {:listChanged (boolean (seq prompts))}})
+      (server-name [_this] name)
+      (version [_this] version)
 
-    (on-receive [_this msg]
-      (when on-receive (on-receive msg)))
+      (capabilities [_this]
+        {:tools     {:listChanged (boolean (seq tools))}
+         :resources {:listChanged (boolean (seq resources))}
+         :prompts   {:listChanged (boolean (seq prompts))}})
 
-    (on-send [_this msg]
-      (when on-send (on-send msg)))
+      (on-receive [_this msg]
+        (when on-receive (on-receive msg)))
 
-    (enqueue-notification [_this msg]
-      (when enqueue-notification
-        (enqueue-notification msg)))
+      (on-send [_this msg]
+        (when on-send (on-send msg)))
 
-    (initialize [_this init-params]
-      (initialize init-params))
+      (enqueue-notification [_this msg]
+        (when enqueue-notification
+          (enqueue-notification msg)))
 
-    (list-tools [_this]
-      (->> (vals tools)
-           (mapv tools/tool->json-schema)))
+      (initialize [_this init-params]
+        (initialize init-params))
 
-    (list-resources [_this] [])
-    (list-prompts [_this] [])
+      (list-tools [_this]
+        (->> (vals tools)
+             (mapv tools/tool->json-schema)))
 
-    (call-tool
-      [_this tool-name arg-map]
-      (let [tool-key (keyword tool-name)
-            tool     (if tool-key (get tools tool-key))]
-        (if-not tool
-          (throw (ex-info (str "Unknown tool: " (str tool-name))
-                          {:code      schema/error-invalid-params
-                           :cause     :tool.exception/missing-tool
-                           :tool/name tool-name}))
-          (tools/invoke-tool tool arg-map))))))
+      (list-resources [_this] [])
+      (list-prompts [_this] [])
+
+      (call-tool
+        [_this tool-name arg-map]
+        (let [tool-key (keyword tool-name)
+              tool     (if tool-key (get tools tool-key))]
+          (if-not tool
+            (throw (ex-info (str "Unknown tool: " (str tool-name))
+                            {:code      schema/error-invalid-params
+                             :cause     :tool.exception/missing-tool
+                             :tool/name tool-name}))
+            (tools/invoke-tool tool arg-map)))))))
 
 (defn read-json-rpc-message
   "Reads a JSON value from stdin and coerces map string keys to keywords.
@@ -85,8 +151,8 @@
       (json/parse-string line true))  ; true = keyword keys
     (catch Exception e
       (log/debug "Error parsing message:" (ex-message e))
-      {:error {:code    schema/error-parse
-               :message "Parse error"}})))
+      (with-meta {:error (errors/->error-object (errors/error :jsonrpc/parse-error))}
+        {::parse-error true}))))
 
 (defn write-json-rpc!
   "Writes JSON to stdout with locking for thread safety.
@@ -103,6 +169,12 @@
       (log/debug "Error writing message:" (ex-message e))
       nil)))
 
+(defn- error-code
+  "The JSON-RPC code an exception carries in its ex-data, or internal error."
+  [err-data]
+  (let [code (:code err-data)]
+    (if (int? code) code schema/error-internal)))
+
 (defn handle-tool-call-request
   "Handles tools/call request and invokes tool. Returns JSON-RPC result or error."
   [server {:as _request :keys [id params]}]
@@ -110,19 +182,19 @@
   (let [{tool-name :name
          arg-map   :arguments} params]
     (try
-      (let [{:keys [success results errors]} (mcp/call-tool server tool-name arg-map)]
+      (let [{:keys [success results errors]} (mcp/call-tool server tool-name arg-map)
+            revision (agreed-version server)]
         (if success
-          (->> (format-tool-results results)
+          (->> (format-tool-results revision results)
                (json-rpc/result id))
           (do
             (log/debug "Tool Error:" errors)
-            (->> (format-tool-errors errors)
+            (->> (format-tool-errors revision errors)
                  (json-rpc/result id)))))
       (catch Exception ex
         (log/debug "handle-tool-call-request exception:" ex)
-        (let [err-data (ex-data ex)]
-          (json-rpc/error id {:code    (:code err-data)
-                              :message (ex-message ex)}))))))
+        (json-rpc/error id {:code    (error-code (ex-data ex))
+                            :message (str (ex-message ex))})))))
 
 (defn handle-request
   "Router for AServer - dispatches to appropriate handler based on method."
@@ -135,10 +207,12 @@
 
       "tools/call" (handle-tool-call-request mcp-server request)
 
-      "initialize" (let [init-response {:protocolVersion (mcp/protocol-version mcp-server)
-                                        :capabilities    (mcp/capabilities mcp-server)
-                                        :serverInfo      {:name    (mcp/server-name mcp-server)
-                                                          :version (mcp/version mcp-server)}}]
+      "initialize" (let [revision      (agree! mcp-server (negotiate-version mcp-server (:protocolVersion params)))
+                         init-response (results/initialize-result
+                                        revision
+                                        (mcp/capabilities mcp-server)
+                                        {:name    (mcp/server-name mcp-server)
+                                         :version (mcp/version mcp-server)})]
                      (let [inited-notification (json-rpc/method "notifications/initialized")]
                        (mcp/enqueue-notification mcp-server inited-notification)
                        (future
@@ -184,6 +258,10 @@
   (try
     (log/debug "Handling message:" message)
     (cond
+      (::parse-error (meta message))
+      (do (log/debug "Parse error, answering with id null")
+          (json-rpc/error nil (:error message)))
+
       (:error message)
       (log/debug "Error message:" message)
 
