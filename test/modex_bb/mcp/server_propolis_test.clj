@@ -36,6 +36,23 @@
   (testing "protocol-version stays the first supported revision"
     (is (= ["2025-06-18" "2024-11-05"] (server/supported-versions multi-server)))))
 
+(deftest server-refuses-revision-without-initialize
+  (doseq [[label opts] [["an unknown revision" {:protocol-version "1999-01-01"}]
+                        ["the modern revision" {:protocol-version "2026-07-28"}]
+                        ["an unknown revision in the list" {:protocol-versions ["2025-06-18" "1999-01-01"]}]
+                        ["the modern revision in the list" {:protocol-versions ["2026-07-28" "2024-11-05"]}]]]
+    (testing label
+      (let [refusal (try (server/->server (merge {:name "x" :version "0" :tools {}} opts))
+                         nil
+                         (catch Exception e e))]
+        (is (some? refusal) "->server refuses it instead of answering initialize with result null")
+        (is (re-find #"initialize" (str (ex-message refusal))))
+        (is (= :modex-bb/unsupported-protocol-version (:cause (ex-data refusal)))))))
+  (testing "every legacy revision propolis knows is accepted"
+    (doseq [revision ["2024-11-05" "2025-03-26" "2025-06-18" "2025-11-25"]]
+      (let [srv (server/->server {:name "x" :version "0" :tools {} :protocol-version revision})]
+        (is (= revision (get-in (initialize srv revision) [:result :protocolVersion])))))))
+
 (defn- valid? [contract revision value]
   (m/validate (schema/schema-for contract revision) value))
 

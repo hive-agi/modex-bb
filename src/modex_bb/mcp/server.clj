@@ -45,6 +45,20 @@
       (mcp/protocol-version server)
       agreed)))
 
+(defn- check-revisions!
+  "Throws unless every revision is one propolis agrees by the initialize
+   handshake (a :legacy revision). An unknown revision, or the modern
+   2026-07-28 (no initialize), would answer initialize with result null."
+  [revisions]
+  (when-let [refused (seq (remove #(= :legacy (revisions/era %)) revisions))]
+    (throw (ex-info (str "Unsupported MCP protocol revision " (pr-str (vec refused))
+                         ": a modex-bb server speaks only revisions agreed by initialize "
+                         (pr-str (filterv #(= :legacy (revisions/era %)) revisions/ordered)))
+                    {:cause     :modex-bb/unsupported-protocol-version
+                     :refused   (vec refused)
+                     :supported (filterv #(= :legacy (revisions/era %)) revisions/ordered)})))
+  revisions)
+
 (defn ->server
   "Returns a reified instance of AServer (an MCP Server),
   given tools, resources and prompts. Only tools are supported at this time.
@@ -60,6 +74,7 @@
   (let [protocol-versions (vec (or (seq protocol-versions)
                                    [(or protocol-version schema/latest-protocol-version)]))
         protocol-version  (or protocol-version (first protocol-versions))]
+    (check-revisions! (distinct (cons protocol-version protocol-versions)))
     (reify
       ANegotiate
       (supported-protocol-versions [_this] protocol-versions)
