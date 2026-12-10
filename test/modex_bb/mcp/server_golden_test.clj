@@ -134,6 +134,12 @@
             :id      11
             :error   {:code -32601 :message "Method not found: no/such"}}
            (answer golden-server {:id 11 :method "no/such"}))))
+  (testing "a line that is not JSON is answered with a parse error and id null"
+    (let [message (with-in-str "{not json\n" (server/read-json-rpc-message))]
+      (is (= {:jsonrpc "2.0"
+              :id      nil
+              :error   {:code -32700 :message "Parse error"}}
+             (server/handle-message golden-server message (fn [_]))))))
   (testing "notifications are not answered"
     (is (nil? (answer golden-server {:method "notifications/initialized"}))))
   (testing "the initialized notification the server sends"

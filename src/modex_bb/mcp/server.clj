@@ -151,7 +151,8 @@
       (json/parse-string line true))  ; true = keyword keys
     (catch Exception e
       (log/debug "Error parsing message:" (ex-message e))
-      {:error (errors/->error-object (errors/error :jsonrpc/parse-error))})))
+      (with-meta {:error (errors/->error-object (errors/error :jsonrpc/parse-error))}
+        {::parse-error true}))))
 
 (defn write-json-rpc!
   "Writes JSON to stdout with locking for thread safety.
@@ -257,6 +258,10 @@
   (try
     (log/debug "Handling message:" message)
     (cond
+      (::parse-error (meta message))
+      (do (log/debug "Parse error, answering with id null")
+          (json-rpc/error nil (:error message)))
+
       (:error message)
       (log/debug "Error message:" message)
 
