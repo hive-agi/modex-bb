@@ -7,7 +7,8 @@
             [modex-bb.mcp.server :as server]
             [modex-bb.mcp.server-golden-test :refer [golden-tools]]
             [propolis.core.jsonrpc :as jsonrpc]
-            [propolis.mcp.schema :as schema]))
+            [propolis.mcp.schema :as schema]
+            [propolis.mcp.results :as results]))
 
 (def multi-server
   (server/->server {:name              "multi"
@@ -52,6 +53,25 @@
     (doseq [revision ["2024-11-05" "2025-03-26" "2025-06-18" "2025-11-25"]]
       (let [srv (server/->server {:name "x" :version "0" :tools {} :protocol-version revision})]
         (is (= revision (get-in (initialize srv revision) [:result :protocolVersion])))))))
+
+(deftest tool-results-are-shaped-for-the-negotiated-revision
+  (doseq [requested ["2024-11-05" "2025-06-18"]]
+    (testing requested
+      (let [srv    (server/->server {:name              "multi"
+                                     :version           "0"
+                                     :protocol-versions ["2025-06-18" "2024-11-05"]
+                                     :tools             golden-tools})
+            shaped (atom [])
+            real   results/call-tool-result]
+        (initialize srv requested)
+        (is (= requested (server/agreed-version srv)))
+        (with-redefs [results/call-tool-result (fn [revision & more]
+                                                 (swap! shaped conj revision)
+                                                 (apply real revision more))]
+          (answer srv {:id 3 :method "tools/call" :params {:name "echo" :arguments {:msg "hi"}}})
+          (answer srv {:id 4 :method "tools/call" :params {:name "boom" :arguments {}}}))
+        (is (seq @shaped))
+        (is (= #{requested} (set @shaped)))))))
 
 (defn- valid? [contract revision value]
   (m/validate (schema/schema-for contract revision) value))

@@ -45,6 +45,22 @@
       (mcp/protocol-version server)
       agreed)))
 
+(defn agreed-version
+  "The revision `server` agreed at its last initialize; its own
+   protocol-version before an initialize, or for a server that does not
+   negotiate."
+  [server]
+  (or (when (satisfies? ANegotiate server)
+        (mcp/agreed-protocol-version server))
+      (mcp/protocol-version server)))
+
+(defn- agree!
+  "Keep `revision` as the agreed one when `server` negotiates; returns it."
+  [server revision]
+  (when (satisfies? ANegotiate server)
+    (mcp/agree-protocol-version! server revision))
+  revision)
+
 (defn- check-revisions!
   "Throws unless every revision is one propolis agrees by the initialize
    handshake (a :legacy revision). An unknown revision, or the modern
@@ -63,7 +79,8 @@
   "Returns a reified instance of AServer (an MCP Server),
   given tools, resources and prompts. Only tools are supported at this time.
   :protocol-versions lists the revisions it speaks, newest first; the first
-  is its protocol-version."
+  is its protocol-version. Every revision must be one agreed by initialize.
+  The server keeps the revision its last initialize agreed."
   [{:keys [protocol-version protocol-versions
            name version initialize
            tools resources prompts
@@ -73,11 +90,14 @@
     :or   {initialize (fn [_init-params])}}]
   (let [protocol-versions (vec (or (seq protocol-versions)
                                    [(or protocol-version schema/latest-protocol-version)]))
-        protocol-version  (or protocol-version (first protocol-versions))]
+        protocol-version  (or protocol-version (first protocol-versions))
+        agreed            (atom nil)]
     (check-revisions! (distinct (cons protocol-version protocol-versions)))
     (reify
       ANegotiate
       (supported-protocol-versions [_this] protocol-versions)
+      (agreed-protocol-version [_this] @agreed)
+      (agree-protocol-version! [_this revision] (reset! agreed revision))
 
       AServer
       (protocol-version [_this] protocol-version)
@@ -162,7 +182,7 @@
          arg-map   :arguments} params]
     (try
       (let [{:keys [success results errors]} (mcp/call-tool server tool-name arg-map)
-            revision (mcp/protocol-version server)]
+            revision (agreed-version server)]
         (if success
           (->> (format-tool-results revision results)
                (json-rpc/result id))
@@ -186,7 +206,7 @@
 
       "tools/call" (handle-tool-call-request mcp-server request)
 
-      "initialize" (let [revision      (negotiate-version mcp-server (:protocolVersion params))
+      "initialize" (let [revision      (agree! mcp-server (negotiate-version mcp-server (:protocolVersion params)))
                          init-response (results/initialize-result
                                         revision
                                         (mcp/capabilities mcp-server)
